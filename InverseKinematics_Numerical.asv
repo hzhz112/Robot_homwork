@@ -1,0 +1,169 @@
+function [theta_out, success, error_hist] = InverseKinematics_Numerical(target_pos, target_R, theta_init, max_iter, tolerance, alpha)
+%   输入:
+%       target_pos   - 目标末端位置 (3x1) [mm]
+%       target_R     - 目标末端姿态 (3x3) 旋转矩阵
+%       theta_init   - 初始关节角度 (7x1) [度]，如 [0;0;0;0;0;0;0]
+%       max_iter     - 最大迭代次数 (默认500)
+%       tolerance    - 收敛容差 [位置误差mm, 姿态误差rad] (默认 [0.1, 0.001])
+%       alpha        - 步长因子 (默认0.5)
+%
+%   输出:
+%       theta_out    - 计算得到的关节角度 (7x1) [度]
+%       success      - 是否收敛 (1=成功, 0=失败)
+%       error_hist   - 误差历史记录
+%
+%   示例:
+%       target_pos = [1000; 500; 300];
+%       target_R = eye(3);  % 单位阵表示末端无旋转
+%       theta_init = [0; 0; 0; 0; 0; 0; 0];
+%       [theta, success] = InverseKinematics_Numerical(target_pos, target_R, theta_init);
+%
+%   数值解法原理:
+%       使用雅可比矩阵伪逆迭代求解: q_new = q_old + alpha * J^+ * delta_X
+%       其中 J^+ = J^T * (J * J^T)^(-1) 为伪逆
+
+%% 参数设置
+if nargin < 5
+    tolerance = [0.1, 0.001];  % [位置容差mm, 姿态容差rad]
+end
+if nargin < 4
+    max_iter = 500;
+end
+if nargin < 6
+    alpha = 0.5;  % 步长因子，较小值更稳定但收敛慢
+end
+
+ToDeg = 180/pi;
+ToRad = pi/180;
+
+%% 全局变量
+global Link
+
+%% 初始化
+theta = theta_init(:);  % 确保为列向量
+theta = theta * ToRad;  % 转换为弧度
+
+error_hist = zeros(max_iter, 2);  % [位置误差, 姿态误差]
+success = 0;
+
+%% 迭代求解
+for iter = 1:max_iter
+    
+    Link(2).th = theta(1);
+    Link(3).th = theta(2);
+    Link(4).th = theta(3);
+    Link(5).th = theta(4);
+    Link(6).th = theta(5);
+    Link(7).th = theta(6);
+    Link(8).th = theta(7);
+
+    % 计算正运动学
+    for k = 1:8
+        Matrix_DH_Ln(k);
+    end
+
+    for k = 2:8
+        Link(k).A = Link(k-1).A * Link(k).A;
+        Link(k).p = Link(k).A(1:3, 4);
+        Link(k).n = Link(k).A(1:3, 1);
+        Link(k).o = Link(k).A(1:3, 2);
+        Link(k).a = Link(k).A(1:3, 3);
+        Link(k).R = [Link(k).n, Link(k).o, Link(k).a];
+    end
+
+    current_pos = Link(8).p; %当前的姿态
+    current_R = Link(8).R;
+
+    % 计算位置误差
+    pos_error = target_pos - current_pos;
+    pos_error_norm = norm(pos_error);
+
+    % 计算姿态误差（使用旋转矩阵的差异）
+    % 姿态误差通过李代数方式计算
+    R_error = target_R * current_R';
+    % 提取旋转轴和角度
+    trace_R = trace(R_error);
+    if trace_R > 3 - eps
+        theta_rot = 0;
+        axis_rot = [0; 0; 0];
+    elseif trace_R < -1 + eps
+        % 180度旋转
+        theta_rot = pi;
+        if abs(R_error(3,3)+1) > 0.1
+            axis_rot = [1; 0; 0];
+        else
+            axis_rot = [0; 0; 1];
+        end
+    else
+        theta_rot = acos((trace_R - 1) / 2);
+        axis_rot = 1/(2*sin(theta_rot)) * [R_error(3,2) - R_error(2,3);
+                                            R_error(1,3) - R_error(3,1);
+                                            R_error(2,1) - R_error(1,2)];
+    end
+    orient_error = theta_rot;
+
+    % 记录误差
+    error_hist(iter, 1) = pos_error_norm;
+    error_hist(iter, 2) = orient_error;
+
+    % 检查收敛
+    if pos_error_norm < tolerance(1) && orient_error < tolerance(2)
+        success = 1;
+        error_hist = error_hist(1:iter, :);
+        break;
+    end
+
+    % 计算雅可比矩阵
+    J = Jacobian7DoF_Ln(theta(1)*ToDeg, theta(2)*ToDeg, theta(3)*ToDeg, ...
+                        theta(4)*ToDeg, theta(5)*ToDeg, theta(6)*ToDeg, theta(7)*ToDeg);
+
+    % 组合误差向量 [位置误差; 姿态误差]
+    delta_X = [pos_error; orient_error];
+
+    % 计算雅可比伪逆 (J * J^T 可能奇异，使用正则化)
+    lambda = 0.001;  % 正则化参数
+    J_pinv = J' / (J * J' + lambda * eye(6));
+
+    % 计算关节增量
+    delta_theta = alpha * J_pinv * delta_X;
+
+    % 更新关节角度（带关节范围保护）
+    theta = theta + delta_theta;
+
+    % 简单关节限幅（保护）
+    theta = max(min(theta, pi), -pi);
+end
+
+%% 转换输出
+theta_out = theta * ToDeg;  % 转换回度
+
+%% 绘制收敛曲线（可选）
+if nargout == 0 || success
+    figure;
+    subplot(1,2,1);
+    plot(error_hist(:,1), 'b-', 'LineWidth', 1.5);
+    xlabel('迭代次数'); ylabel('位置误差 (mm)');
+    title('位置误差收敛曲线');
+    grid on;
+
+    subplot(1,2,2);
+    plot(error_hist(:,2), 'r-', 'LineWidth', 1.5);
+    xlabel('迭代次数'); ylabel('姿态误差 (rad)');
+    title('姿态误差收敛曲线');
+    grid on;
+
+    sgtitle(sprintf('逆运动学求解 - 迭代%d次, 收敛状态:%s', iter, success_string(success)));
+end
+
+if ~success
+    warning('逆运动学未在 %d 次迭代内收敛，最终位置误差: %.3f mm', max_iter, pos_error_norm);
+end
+end
+
+function str = success_string(s)
+if s == 1
+    str = '成功';
+else
+    str = '失败';
+end
+end

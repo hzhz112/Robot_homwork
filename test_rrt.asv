@@ -1,0 +1,47 @@
+close all;
+clear;
+clc;
+
+global Link
+ToDeg = 180/pi;
+ToRad = pi/180;
+
+%% ========== 1. 初始化机器人与环境 ==========
+fprintf('初始化机器人...\n');
+Build_7DOFRobot_Lnya; 
+
+% 定义圆柱体障碍物参数
+L_cyl = 4000;    % 圆柱体长度 (mm)
+R_cyl = 1000;    % 圆柱体半径 (mm) (请根据实际情况调整)
+T_base = eye(4); % 基座变换矩阵
+T_base(1:3, 4) = [100; 0; 0]; % 假设基座在 X=100 的位置
+
+% 机械臂关节限制 (q1~q7), 注意 q4 是 mm
+q_min = [-180,   0, -225,   50, -180, -180, -180];
+q_max = [ 180,  180,  45, 1400,  180,  180,  180];
+
+%% ========== 2. 设置起点与目标点 ==========
+% 初始关节角度 [度/mm]
+th1=0; th2=0; th3=0; th4=300; th5=0; th6=0; th7=0;
+theta_init = [th1; th2; th3; th4; th5; th6; th7];
+
+
+target_pos = [-300; -400; 1500];     % 目标末端位置 [mm]
+target_R = eye(3);              
+
+fprintf('初始关节角度: [%d, %d, %d, %d, %d, %d, %d]\n', th1, th2, th3, th4, th5, th6, th7);
+fprintf('目标位置: [%.1f, %.1f, %.1f]\n', target_pos(1), target_pos(2), target_pos(3));
+
+%% ========== 3. 调用逆运动学 (IK) 求解目标姿态 ==========
+fprintf('\n开始求解逆运动学...\n');
+[theta_result, success, error_hist] = InverseKinematics_Numerical(...
+    target_pos, target_R, theta_init, ...
+    20000, [0.5, 0.01], 0.2);
+
+if ~success
+    fprintf('\n[警告] IK 求解未收敛！目标点可能不可达。测试终止。\n');
+    return;
+end
+
+fprintf('========== IK 求解成功 ==========\n');
+fprintf('目标关节角度:\n  [%.2f, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f]\n', theta_result);
